@@ -8,9 +8,12 @@ export interface WorkerTransport {
  onReady?(callback:()=>void):void;
  onLost?(callback:()=>void):void;
  isConnected?():boolean;
+ backlog?():number;
  reset?():void;
  close():void;
 }
+// A busy worker is not a lost worker: queue behind it and let the caller shed motion input.
+const HARD_BACKLOG=64*1024*1024;
 export class WorkerClient implements WorkerTransport{
  #socket:net.Socket|null=null;
  #retry:ReturnType<typeof setTimeout>|null=null;
@@ -48,11 +51,12 @@ export class WorkerClient implements WorkerTransport{
   });
  }
  isConnected(){return this.#connected;}
+ backlog(){return this.#socket?.writableLength??0;}
  onMessage(callback:(message:WorkerMessage)=>void){this.#message=callback;}
  onReady(callback:()=>void){this.#ready=callback;if(this.#connected)callback();}
  onLost(callback:()=>void){this.#lost=callback;}
  send(message:WorkerMessage){
-  if(!this.#connected || !this.#socket?.writable || this.#socket.writableLength>512*1024) return false;
+  if(!this.#connected || !this.#socket?.writable || this.#socket.writableLength>HARD_BACKLOG) return false;
   this.#socket.write(JSON.stringify(message)+'\n');return true;
  }
  reset(){this.#socket?.destroy();}

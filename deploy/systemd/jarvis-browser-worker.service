@@ -29,10 +29,14 @@ Environment=HOME=/tmp XDG_CACHE_HOME=/tmp/jb-cache XDG_CONFIG_HOME=/tmp/jb-confi
 ExecStart=/usr/bin/xvfb-run -n 91 -s "-screen 0 1440x900x24 -nolisten tcp -noreset" /app/runtime/bin/node --import tsx apps/worker/src/service.ts
 RestrictAddressFamilies=AF_UNIX AF_INET AF_NETLINK
 # Chromium needs unprivileged user/pid/net namespaces for its own sandbox. Never disable it.
-MemoryHigh=1700M
-MemoryMax=2300M
-CPUQuota=150%
-TasksMax=384
+# Long chats and heavy pages need headroom: throttling at MemoryHigh stalled rendering until queued
+# input overflowed, and every renderer/worker thread counts against TasksMax. A renderer killed by
+# the cgroup OOM killer must not stop the unit; the worker replaces the crashed tab instead.
+MemoryHigh=6G
+MemoryMax=8G
+CPUQuota=300%
+TasksMax=2048
+OOMPolicy=continue
 NoNewPrivileges=yes
 CapabilityBoundingSet=
 AmbientCapabilities=

@@ -21,7 +21,8 @@ test.beforeAll(async()=>{
 });
 test.afterAll(async()=>{if(vite)await vite.close();if(fixture)await new Promise<void>(r=>fixture.close(()=>r()))});
 
-async function bridge(page:Page,browser:Browser) {
+type Hook=(m:any,tab:any)=>Record<string,unknown>[]|void|Promise<Record<string,unknown>[]|void>;
+async function bridge(page:Page,browser:Browser,hook?:Hook) {
   // A second, isolated Chromium page is the fixture renderer. Nothing is fetched by the client from this origin.
   const remote=await browser.newPage({viewport:{width:800,height:500}});
   await remote.goto(fixtureOrigin);const requests:string[]=[]; const commands:any[]=[];
@@ -50,7 +51,7 @@ async function bridge(page:Page,browser:Browser) {
       if(remote.isClosed())return;
       const tab=tabs.find(t=>t.id===active)!;
       if(m.kind==='viewport'){width=m.width;height=m.height;vp++;await remote.setViewportSize({width,height});}
-      if(m.kind==='tab.new'){active='t'+(++next);tabs.push({...tab,id:active,title:'New fixture',url:'about:blank'});}
+      if(m.kind==='tab.new'){const id='t'+(++next);tabs.push({...tab,id,title:'New fixture',url:m.url||'about:blank'});if(!m.background)active=id;}
       if(m.kind==='tab.activate')active=m.tabId;
       if(m.kind==='tab.close'){tabs=tabs.filter(t=>t.id!==m.tabId);active=tabs[0]!.id;}
       if(m.kind==='navigate'){tab.url=m.url;tab.canBack=true;}
@@ -61,6 +62,8 @@ async function bridge(page:Page,browser:Browser) {
       if(m.kind==='text'||m.kind==='clipboard.paste')await remote.keyboard.insertText(m.text);
       if(m.kind==='key'){const k=m.key;const shift=(m.modifiers&8)!==0;if(shift&&m.action==='down')await remote.keyboard.down('Shift');await remote.keyboard[m.action==='down'?'down':'up'](k);if(shift&&m.action==='up')await remote.keyboard.up('Shift');}
       if(m.kind==='clipboard.copy')ws.send(JSON.stringify({kind:'clipboardResult',generation,reqId:m.reqId,text:await remote.evaluate(()=>getSelection()?.toString()||null)}));
+      // Worker UI notices (menus, find results, shortcut answers) for the current tab and view.
+      for(const e of (await hook?.(m,tab))||[])ws.send(JSON.stringify({generation,tabId:active,viewportSeq:vp,...e}));
       ws.send(JSON.stringify({kind:'ack',seq:m.seq,generation}));state();await sendFrame();
     }).catch(()=>{})});
   });
@@ -99,6 +102,9 @@ test('tab and navigation controls, latest committed location and bounded reconne
     await expect.poll(()=>s.commands.some(x=>x.kind==='navigate'&&x.url==='https://owned.invalid/article')).toBe(true);
     await page.getByLabel('Quay lại',{exact:true}).click(); await expect(page.getByLabel('Địa chỉ',{exact:true})).toHaveValue(fixtureOrigin);
     await page.getByLabel('Tiến tới',{exact:true}).click();await page.getByLabel('Tải lại',{exact:true}).click();
+    // The mouse's Back button goes back in the remote tab, not in the Jarvis page itself.
+    await page.locator('canvas').dispatchEvent('mouseup',{button:3,bubbles:true,cancelable:true});
+    await expect.poll(()=>s.commands.filter(x=>x.kind==='back').length).toBe(2);
     await page.getByLabel('Tab mới',{exact:true}).click();await expect(page.getByRole('tab',{name:'New fixture'})).toBeVisible();
     await page.getByRole('tab',{name:'Owned composer'}).click();
     const prev=s.generation();s.disconnect();await expect.poll(s.generation).toBeGreaterThan(prev);
@@ -170,6 +176,54 @@ test('real canvas coalesces a high-rate mouse drag without losing its final posi
     expect(drag.slice(down+1,up).filter(x=>x.action==='move').length).toBeGreaterThan(0);
     expect(drag[up].x).toBeCloseTo(.6,1);
     expect(drag.slice(up+1).some(x=>x.action==='move')).toBe(false);
+  }finally{await s.dispose()}
+});
+test('Chrome-like workspace: collapsible header, page context menu, find bar and Ctrl+wheel zoom',async({page,browser})=>{
+  let pageFind=false;
+  const s=await bridge(page,browser,(m,tab)=>{
+    if(m.kind==='pointer'&&m.action==='down'&&m.button==='right')return [{kind:'contextMenu',x:.5,y:.5,link:{url:'https://owned.invalid/next',text:'Next'}}];
+    if(m.kind==='key'&&m.action==='down'&&m.code==='KeyF'&&m.modifiers===2){
+      // A site with its own search box answers late, after the owner has started typing into our bar.
+      if(pageFind)return new Promise(r=>setTimeout(()=>r([{kind:'shortcut',command:'find',taken:true}]),700));
+      return [{kind:'shortcut',command:'find',taken:false}];
+    }
+    if(m.kind==='find')return [{kind:'findResult',query:m.query,matches:3,active:m.again?2:1}];
+    if(m.kind==='wheel'&&m.modifiers&2)tab.zoom=1.1;
+    if(m.kind==='zoom'&&m.action==='reset')tab.zoom=1;
+  });try{
+    const surface=page.locator('canvas'),before=(await surface.boundingBox())!.height;
+    await page.getByRole('button',{name:'Thu gọn thanh tiêu đề',exact:true}).click();
+    await expect(page.locator('header.mast')).toHaveCount(0);
+    await expect.poll(async()=>(await surface.boundingBox())!.height).toBeGreaterThan(before+40);
+    await expect.poll(()=>s.commands.filter(x=>x.kind==='viewport').at(-1)?.height).toBeGreaterThan(500);
+    await page.screenshot({path:test.info().outputPath('header-collapsed.png')});
+    await page.reload();await expect(surface).toHaveAttribute('data-ready','true');await expect(page.locator('header.mast')).toHaveCount(0);
+    await page.getByRole('button',{name:'Mở rộng thanh tiêu đề',exact:true}).click();await expect(page.locator('header.mast')).toBeVisible();
+
+    await surface.click({button:'right'});
+    const menu=page.getByRole('menu');await expect(menu).toBeVisible();
+    await page.screenshot({path:test.info().outputPath('context-menu.png')});
+    await menu.getByRole('menuitem',{name:'Mở đường liên kết trong thẻ mới'}).click();await expect(menu).toHaveCount(0);
+    await expect.poll(()=>s.commands.some(x=>x.kind==='tab.new'&&x.url==='https://owned.invalid/next'&&x.background===true)).toBe(true);
+
+    await page.keyboard.press('Control+f');
+    const find=page.getByRole('textbox',{name:'Tìm trong trang'});await expect(find).toBeFocused();
+    await find.pressSequentially('việt');await expect(page.locator('.find-count')).toHaveText('1/3');
+    await find.press('Enter');await expect(page.locator('.find-count')).toHaveText('2/3');
+    await find.press('Escape');await expect(find).toHaveCount(0);
+    const finds=s.commands.filter(x=>x.kind==='find');
+    expect(finds.at(-2)).toMatchObject({query:'việt',again:false});expect(finds.at(-1)).toMatchObject({query:'việt',again:true});
+    expect(s.commands.filter(x=>x.kind==='find.stop').map(x=>x.select)).toEqual([true]);
+    pageFind=true;
+    await page.keyboard.press('Control+f');await expect(find).toBeFocused();await find.pressSequentially('abc');
+    await expect(find).toHaveCount(0);
+    await expect.poll(()=>s.commands.some(x=>x.kind==='text'&&x.text==='abc')).toBe(true);
+    expect(s.commands.filter(x=>x.kind==='find.stop').map(x=>x.select)).toEqual([true,false]);
+
+    await surface.hover();await page.keyboard.down('Control');await page.mouse.wheel(0,-100);await page.keyboard.up('Control');
+    const chip=page.getByRole('button',{name:'Thu phóng: 110%'});await expect(chip).toBeVisible();
+    await chip.click();await page.getByRole('dialog',{name:'Thu phóng'}).getByRole('button',{name:'Đặt lại'}).click();
+    await expect(chip).toHaveCount(0);expect(s.commands.some(x=>x.kind==='zoom'&&x.action==='reset')).toBe(true);
   }finally{await s.dispose()}
 });
 test.describe('compact touch workspace',()=>{

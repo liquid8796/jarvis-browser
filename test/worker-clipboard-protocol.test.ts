@@ -40,6 +40,26 @@ test('paste rejects a helper that reports success before the native gesture has 
  try{await assert.rejects(run(p,'paste','test',()=>gate));}finally{done();}
 });
 
+test('image paste helper receives the PNG bytes and follows the same gesture handshake',{timeout:4500},async t=>{
+ const worker=await import('../apps/worker/src/clipboard.js');
+ const run=(worker as unknown as Record<string,Function>).runClipboardHelper;
+ const png=Buffer.concat([Buffer.from([0x89,0x50,0x4e,0x47,0x0d,0x0a,0x1a,0x0a]),Buffer.alloc(200_000,3)]);
+ // Synthetic helper: checks the decoded size and signature, then requires gesture-done.
+ const p=spawn(process.execPath,['-e',`
+ const rl=require('node:readline').createInterface({input:process.stdin});let ready=false;
+ rl.on('line',line=>{
+  if(!ready){const b=Buffer.from(line,'base64');if(b.length!==${png.length}||b[0]!==0x89||b[1]!==0x50)process.exit(2);
+   ready=true;process.stdout.write('ready\\n');return;}
+  if(line!=='gesture-done')process.exit(3);
+  rl.close();process.stdout.write('done\\n',()=>process.exit(0));
+ });
+ `],{stdio:['pipe','pipe','ignore']});
+ t.after(()=>{if(p.exitCode===null)p.kill();});
+ let gestures=0;
+ await run(p,'paste-image','',async()=>{gestures++;},undefined,{payload:png,timeoutMs:4000});
+ assert.equal(gestures,1);assert.equal(p.exitCode,0);
+});
+
 test('failed native paste never dispatches a late V key after a stalled Control ACK',{timeout:4500},async t=>{
  const {BrowserSession}=await import('../apps/worker/src/chromium.js');
  const {ClipboardBroker}=await import('../apps/worker/src/clipboard.js');
@@ -73,4 +93,37 @@ test('failed native paste never dispatches a late V key after a stalled Control 
  ackControl();await late?.catch(()=>{});
  assert.deepEqual(keys,['Control'],'late Chrome ACK must not dispatch the clipboard key');
  assert.equal(scope?.aborted,true,'failed gesture scope is invalidated');
+});
+
+test('a crashed renderer is replaced by a reopened tab instead of being lost',{timeout:4500},async t=>{
+ const {BrowserSession}=await import('../apps/worker/src/chromium.js');
+ type FakePage=EventEmitter&{current:string;closed:boolean;gotos:string[];url():string;isClosed():boolean};
+ const pages:FakePage[]=[];
+ const makePage=(url:string)=>{const page:FakePage=Object.assign(new EventEmitter(),{current:url,closed:false,gotos:[] as string[],
+  url(){return page.current;},isClosed(){return page.closed;},title:async()=>'',setViewportSize:async()=>{},bringToFront:async()=>{},
+  close:async()=>{if(!page.closed){page.closed=true;page.emit('close');}},
+  goto:async(u:string)=>{page.gotos.push(u);page.current=u;return null;},keyboard:{down:async()=>{},up:async()=>{}}});
+  pages.push(page);return page;};
+ const first=makePage('https://chat.example.test/c/1');
+ const ctx:EventEmitter=Object.assign(new EventEmitter(),{
+  pages:()=>[first],close:async()=>{},
+  newPage:async()=>{const p=makePage('about:blank');ctx.emit('page',p);return p;},
+  newCDPSession:async()=>Object.assign(new EventEmitter(),{detach:async()=>{},send:async(method:string)=>{
+   if(method==='Page.getNavigationHistory')return {currentIndex:0,entries:[{}]};
+   if(method==='Page.captureScreenshot')return {data:'eA=='};
+  }})
+ });
+ const seen:Record<string,any>[]=[];
+ const base=await mkdtemp(path.join(os.tmpdir(),'jb-crash-'));
+ const session=new BrowserSession(ctx as unknown as BrowserContext,base,m=>seen.push(m),()=>false);
+ t.after(()=>session.close());
+ await session.attach(1);
+ const before=seen.filter(m=>m.kind==='state').at(-1)!.activeTabId;
+ first.emit('crash');
+ for(let i=0;i<100&&!pages[1]?.gotos.length;i++)await new Promise(r=>setTimeout(r,10));
+ assert.equal(first.closed,true,'crashed target is released');
+ assert.deepEqual(pages[1].gotos,['https://chat.example.test/c/1'],'the same page is reopened in the replacement tab');
+ const state=seen.filter(m=>m.kind==='state').at(-1)!;
+ assert.equal(state.tabs.length,1);assert.notEqual(state.activeTabId,before);
+ assert.ok(seen.some(m=>m.kind==='notice'),'the owner is told why the tab reloaded');
 });

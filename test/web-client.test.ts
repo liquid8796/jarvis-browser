@@ -74,3 +74,52 @@ test('paste uses the decoded 64 KiB limit; escaped wire text counts separately',
   assert.equal(wire.serializeIntent({kind:'clipboard.paste',text:text+'x',reqId:'x',tabId:'a',viewportSeq:1},1,1),null);
   assert.equal(wire.serializeIntent({kind:'text',text},1,1),null);
 });
+test('image paste uses a pasted image file, and its upload chunks decode on the gateway',async()=>{
+  assert.equal(typeof clip.clipboardImage,'function','clipboard image picker is present');
+  const file={name:'screenshot.png',type:'image/png'};
+  const items=[{kind:'string',type:'text/html',getAsFile:()=>null},{kind:'file',type:'image/png',getAsFile:()=>file}];
+  assert.equal(clip.clipboardImage({items,files:[]}),file);
+  assert.equal(clip.clipboardImage({items:[{kind:'file',type:'application/pdf',getAsFile:()=>({})}],files:[]}),null);
+  const {decodeUploadChunk}=await import('../packages/protocol/src/index.js');
+  const out=wire.encodeUploadChunk({uploadId:'u-1',index:0,total:1,size:3},new Uint8Array([1,2,3]));
+  const decoded=decodeUploadChunk(Buffer.from(out));
+  assert.deepEqual(decoded.header,{uploadId:'u-1',index:0,total:1,size:3});assert.deepEqual([...decoded.bytes],[1,2,3]);
+});
+test('a printable keystroke reaches the page as that key with its character; IME, dead keys and injected letters stay text',()=>{
+  assert.equal(typeof keyboard.InputBridge,'function','input bridge is present');
+  const out:any[]=[];const kb=new keyboard.InputBridge((x:unknown)=>out.push(x));kb.setFocused(true);
+  assert.equal(kb.key(key(' ',{code:'Space'}),'down'),false);kb.input(' ','insertText');assert.equal(kb.key(key(' ',{code:'Space'}),'up'),true);
+  kb.key(key('e'),'down');kb.input('e','insertText');kb.key(key('e'),'up');
+  // UniKey-style correction: Backspace, then an injected precomposed letter without a physical key code.
+  kb.key(key('Backspace',{code:'Backspace'}),'down');kb.key(key('Backspace',{code:'Backspace'}),'up');
+  kb.key(key('ê',{code:''}),'down');kb.input('ê','insertText');
+  kb.key(key('e'),'down');kb.input('é','insertText');
+  assert.deepEqual(out.map(x=>[x.kind,x.action??'',x.code??'',x.text??'']),[
+   ['key','down','Space',' '],['key','up','Space',''],['key','down','KeyE','e'],['key','up','KeyE',''],
+   ['key','down','Backspace',''],['key','up','Backspace',''],['text','','','ê'],['text','','','é']]);
+});
+test('Chrome shortcuts: browser-level ones stay in the owner UI, page-level ones reach the page',()=>{
+  assert.equal(typeof keyboard.localShortcut,'function','shortcut table is present');
+  const k=(code:string,props:Record<string,unknown>={})=>({key:'',code,ctrlKey:false,altKey:false,metaKey:false,shiftKey:false,isComposing:false,repeat:false,...props});
+  const L=keyboard.localShortcut,U=keyboard.uiShortcut;
+  const local:[ReturnType<typeof k>,string][]=[[k('KeyL',{ctrlKey:true}),'address'],[k('KeyD',{altKey:true}),'address'],[k('F6'),'address'],[k('KeyT',{ctrlKey:true}),'tab.new'],
+   [k('KeyT',{ctrlKey:true,shiftKey:true}),'tab.reopen'],[k('KeyW',{ctrlKey:true}),'tab.close'],[k('Tab',{ctrlKey:true,shiftKey:true}),'tab.prev'],[k('Equal',{ctrlKey:true,shiftKey:true}),'zoom.in'],
+   [k('Minus',{ctrlKey:true}),'zoom.out'],[k('Digit0',{metaKey:true}),'zoom.reset'],[k('KeyC',{ctrlKey:true}),'copy'],[k('KeyX',{ctrlKey:true}),'cut'],[k('Delete',{shiftKey:true}),'cut'],
+   [k('KeyV',{ctrlKey:true,shiftKey:true}),'paste-plain'],[k('F11'),'browser']];
+  for(const [e,want] of local)assert.equal(L(e),want,e.code);
+  for(const e of [k('KeyF',{ctrlKey:true}),k('KeyB',{ctrlKey:true}),k('KeyR',{ctrlKey:true}),k('ArrowLeft',{altKey:true}),k('KeyZ',{ctrlKey:true}),k('Enter',{ctrlKey:true}),k('F5')])assert.equal(L(e),null,e.code);
+  assert.equal(U(k('F5')),'reload');assert.equal(U(k('ArrowLeft',{altKey:true})),'back');assert.equal(U(k('KeyF',{ctrlKey:true})),'find');assert.equal(U(k('KeyP',{ctrlKey:true})),'print');
+  assert.equal(U(k('KeyC',{ctrlKey:true})),null,'copy inside Jarvis inputs stays native');assert.equal(U(k('KeyL',{ctrlKey:true})),'address');
+  // Letters follow the layout, as in Chrome: AZERTY Ctrl+Z (physical W) is undo for the page, Ctrl+W (physical Z) closes the tab.
+  assert.equal(L(k('KeyW',{key:'z',ctrlKey:true})),null);assert.equal(L(k('KeyZ',{key:'w',ctrlKey:true})),'tab.close');
+  assert.equal(L(k('BracketRight',{key:'+',ctrlKey:true})),'zoom.in','German + key');assert.equal(L(k('KeyT',{key:'е',ctrlKey:true})),'tab.new','Cyrillic layout keeps the physical key');
+  assert.equal(U(k('KeyR',{key:'p',ctrlKey:true})),'print','Dvorak Ctrl+P');
+});
+test('worker UI events are rebuilt with fixed shapes before reaching the interface',()=>{
+  assert.equal(typeof wire.pageEvent,'function','page event parser is present');
+  assert.deepEqual(wire.pageEvent({kind:'contextMenu',tabId:'a',viewportSeq:2,x:.5,y:.25,link:{url:'javascript:alert(1)'},image:{url:'https://x.test/a.png'},editable:{cut:true,undo:'yes'},extra:1}),
+   {kind:'contextMenu',tabId:'a',viewportSeq:2,menu:{x:.5,y:.25,image:{url:'https://x.test/a.png'},editable:{cut:true,copy:false,paste:false,selectAll:false,undo:false,redo:false}}});
+  assert.equal(wire.pageEvent({kind:'cursor',tabId:'a',cursor:'url(x)'}),null);
+  assert.deepEqual(wire.pageEvent({kind:'hover',tabId:'a',url:'data:text/html,x'}),{kind:'hover',tabId:'a',url:''});
+  assert.equal(wire.pageEvent({kind:'findResult',tabId:'a',query:'q',matches:5000,active:1}),null);
+});

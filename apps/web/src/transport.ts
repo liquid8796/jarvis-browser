@@ -1,13 +1,19 @@
 import type { Intent } from './keyboard.ts';
-import { withinTextLimit } from './clipboard.ts';
+import { withinTextLimit, IMAGE_LIMIT } from './clipboard.ts';
 const textWireLimit=6*65536+1024,encoder=new TextEncoder();
+export const UPLOAD_CHUNK=64*1024;
 export function serializeIntent(intent:Intent,generation:number,seq:number){
   const paste=intent.kind==='clipboard.paste';
   if(paste&&(typeof intent.text!=='string'||!withinTextLimit(intent.text)))return null;
   const data=JSON.stringify({...intent,generation,seq});
   return encoder.encode(data).length<=(paste?textWireLimit:65536)?data:null;
 }
-export interface BrowserTab{id:string;title:string;url:string;canBack:boolean;canForward:boolean;loading:boolean;error:string|null}
+// Binary control message: u32 header length + JSON header + PNG bytes.
+export function encodeUploadChunk(header:{uploadId:string;index:number;total:number;size:number},bytes:Uint8Array){
+  const head=encoder.encode(JSON.stringify(header)),out=new Uint8Array(4+head.length+bytes.length);
+  new DataView(out.buffer).setUint32(0,head.length);out.set(head,4);out.set(bytes,4+head.length);return out;
+}
+export interface BrowserTab{id:string;title:string;url:string;canBack:boolean;canForward:boolean;loading:boolean;error:string|null;zoom?:number}
 export interface BrowserState{kind:'state';generation:number;activeTabId:string|null;tabs:BrowserTab[];viewportSeq:number;width:number;height:number;dialog:null|{id:string;type:string;message:string}}
 export interface FrameHeader{generation:number;tabId:string;viewportSeq:number;frameSeq:number;width:number;height:number}
 export interface Frame{header:FrameHeader;bytes:Uint8Array<ArrayBuffer>}
@@ -30,7 +36,37 @@ export function decodeFrame(buffer:ArrayBuffer):Frame|null{
   }catch{return null}
 }
 export const retryDelay=(attempt:number)=>[400,900,1800,3500,6500][attempt]??null;
-export interface Callbacks{status:(phase:Phase,closeCode?:number)=>void;state:(value:BrowserState|null)=>void;frame:(value:Frame)=>void;error:(msg:string)=>void;clipboard:(id:string,text:string|null)=>void}
+export interface MenuInfo{x:number;y:number;link?:{url:string;text:string};image?:{url:string};media?:{type:string;url:string};selection?:string;
+ editable?:{cut:boolean;copy:boolean;paste:boolean;selectAll:boolean;undo:boolean;redo:boolean}}
+export type PageEvent=
+ {kind:'contextMenu';tabId:string;viewportSeq:number;menu:MenuInfo}|
+ {kind:'findResult';tabId:string;query:string;matches:number;active:number}|
+ {kind:'shortcut';tabId:string;command:string;taken:boolean}|
+ {kind:'cursor';tabId:string;cursor:string}|
+ {kind:'hover';tabId:string;url:string};
+const str=(v:unknown,n:number)=>typeof v==='string'&&v.length<=n;
+const web=(v:unknown)=>typeof v==='string'&&v.length<=2048&&/^https?:\/\//i.test(v)?v:'';
+const count=(v:unknown)=>Number.isInteger(v)&&(v as number)>=0&&(v as number)<=1000;
+// Messages are produced by our own worker, but the page they describe is not trusted: rebuild fixed shapes.
+export function pageEvent(m:any):PageEvent|null{
+ if(!m||typeof m!=='object'||!str(m.tabId,128)||!m.tabId)return null;
+ if(m.kind==='contextMenu'&&safe(m.viewportSeq)){
+  const num=(v:unknown)=>typeof v==='number'&&Number.isFinite(v)?v:-1;
+  const menu:MenuInfo={x:num(m.x),y:num(m.y)};
+  if(m.link&&web(m.link.url))menu.link={url:m.link.url,text:str(m.link.text,300)?m.link.text:''};
+  if(m.image&&typeof m.image==='object')menu.image={url:web(m.image.url)};
+  if(m.media&&['video','audio'].includes(m.media.type))menu.media={type:m.media.type,url:web(m.media.url)};
+  if(str(m.selection,512)&&m.selection)menu.selection=m.selection;
+  if(m.editable&&typeof m.editable==='object'){const e=m.editable;menu.editable={cut:e.cut===true,copy:e.copy===true,paste:e.paste===true,selectAll:e.selectAll===true,undo:e.undo===true,redo:e.redo===true};}
+  return {kind:'contextMenu',tabId:m.tabId,viewportSeq:m.viewportSeq,menu};
+ }
+ if(m.kind==='findResult'&&str(m.query,1024)&&count(m.matches)&&count(m.active))return {kind:'findResult',tabId:m.tabId,query:m.query,matches:m.matches,active:m.active};
+ if(m.kind==='shortcut'&&str(m.command,32)&&typeof m.taken==='boolean')return {kind:'shortcut',tabId:m.tabId,command:m.command,taken:m.taken};
+ if(m.kind==='cursor'&&str(m.cursor,32)&&/^[a-z-]+$/.test(m.cursor))return {kind:'cursor',tabId:m.tabId,cursor:m.cursor};
+ if(m.kind==='hover'&&typeof m.url==='string')return {kind:'hover',tabId:m.tabId,url:web(m.url)};
+ return null;
+}
+export interface Callbacks{status:(phase:Phase,closeCode?:number)=>void;state:(value:BrowserState|null)=>void;frame:(value:Frame)=>void;error:(msg:string)=>void;clipboard:(id:string,text:string|null)=>void;page?:(event:PageEvent)=>void}
 export class Connection {
   private callbacks:Callbacks;
   private control:WebSocket|null=null; private frames:WebSocket|null=null;
@@ -56,9 +92,27 @@ export class Connection {
     this.attempts=0;this.open();
   }
   send(intent:Intent){
-    if(!this.control||this.control.readyState!==1||this.generation<0||this.control.bufferedAmount>262144)return false;
-    const payload=serializeIntent(intent,this.generation,++this.sequence);if(payload===null)return false;
-    this.control.send(payload);return true;
+    if(!this.control||this.control.readyState!==1||this.generation<0||this.control.bufferedAmount>262144)return 0;
+    const payload=serializeIntent(intent,this.generation,++this.sequence);if(payload===null)return 0;
+    this.control.send(payload);return this.sequence;
+  }
+  // Each frame is acknowledged once painted (or discarded) so the gateway never queues a backlog of video.
+  ackFrame(frameSeq:number){
+    if(this.frames?.readyState===1&&Number.isSafeInteger(frameSeq)&&frameSeq>0)this.frames.send(String(frameSeq));
+  }
+  // Streams a PNG over the control channel ahead of the clipboard.image intent that consumes it.
+  // Chunks are paced so ordinary input keeps flowing during the upload.
+  async uploadImage(png:Blob,current:()=>boolean):Promise<string>{
+    const control=this.control,ticket=this.ticket;
+    const live=()=>current()&&ticket===this.ticket&&this.control===control&&control?.readyState===1;
+    if(!control||!live()||png.size<9||png.size>IMAGE_LIMIT)throw new Error('upload');
+    const bytes=new Uint8Array(await png.arrayBuffer()),uploadId=crypto.randomUUID(),total=Math.ceil(bytes.length/UPLOAD_CHUNK);
+    for(let index=0;index<total;index++){
+      while(control.bufferedAmount>2*UPLOAD_CHUNK){if(!live())throw new Error('upload');await new Promise(r=>setTimeout(r,15))}
+      if(!live())throw new Error('upload');
+      control.send(encodeUploadChunk({uploadId,index,total,size:bytes.length},bytes.subarray(index*UPLOAD_CHUNK,(index+1)*UPLOAD_CHUNK)));
+    }
+    return uploadId;
   }
   private open(){
     this.clear();this.liveSince=0;const ticket=this.ticket;const cb=this.callbacks;
@@ -95,7 +149,7 @@ export class Connection {
       socket.onmessage=event=>{
         if(ticket!==this.ticket||socket!==this.frames||!(event.data instanceof ArrayBuffer))return;
         const frame=decodeFrame(event.data);
-        if(frame&&acceptsFrame(this.state,frame.header,-1))cb.frame(frame);
+        if(frame&&acceptsFrame(this.state,frame.header,-1))cb.frame(frame);else if(frame)this.ackFrame(frame.header.frameSeq);
       };
     };
     this.restartFrames=()=>{clearTimeout(this.frameRetry);frameAttempts=0;cb.status('retrying');openFrames()};
@@ -118,7 +172,9 @@ export class Connection {
         this.state=m;cb.state(m);ready();
       }
       if(m.kind==='error')cb.error('Thao tác chưa hoàn tất. Kiểm tra trang rồi thử lại.');
+      if(m.kind==='notice'&&typeof m.message==='string'&&m.message.length<=300)cb.error(m.message);
       if(m.kind==='clipboardResult'&&typeof m.reqId==='string'&&(m.text===null||typeof m.text==='string'&&withinTextLimit(m.text)))cb.clipboard(m.reqId,m.text);
+      if(cb.page&&['contextMenu','findResult','shortcut','cursor','hover'].includes(m.kind)){const event=pageEvent(m);if(event&&event.tabId===this.state?.activeTabId)cb.page(event);}
     };
   }
 }

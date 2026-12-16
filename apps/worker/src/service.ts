@@ -7,6 +7,12 @@ import {prepareProfiles} from './profiles.js';
 import {launchSession} from './chromium.js';
 import {WorkerOwner} from './owner.js';
 import {LineReader,type Packet} from './wire.js';
+import {IMAGE_IPC_LIMIT} from '../../../packages/protocol/src/index.js';
+
+// Overload must shed input, never sever IPC: IPC loss is terminal and destroys the owner's profile.
+const MAX_BACKLOG=64*1024*1024,SHED_BACKLOG=4*1024*1024,MAX_PENDING=1024;
+const motion=(m:Packet)=>m.kind==='wheel'||m.kind==='pointer'&&m.action==='move';
+const control=(m:Packet)=>['attach','detach','end','dialog.reply'].includes(m.kind);
 
 async function staleSocket(file:string){
  let stat;try{stat=await lstat(file);}catch(e){if((e as NodeJS.ErrnoException).code==='ENOENT')return;throw e;}
@@ -26,21 +32,26 @@ export async function serve(){
  const dir=await lstat(dirname(file)),auth=await lstat(process.env.XAUTHORITY);
  if(!dir.isDirectory()||dir.uid!==process.getuid()||(dir.mode&0o022)||!auth.isFile()||auth.uid!==process.getuid()||(auth.mode&0o077))throw Error('Unsafe worker directory or Xauthority');
  process.umask(0o007);await staleSocket(file);
- let peer:Socket|null=null,ready=false;const MAX_BACKLOG=4*1024*1024;
- const output=(p:Packet)=>{if(!peer||peer.destroyed)return;if(peer.writableLength>MAX_BACKLOG){peer.destroy();return;}
-   if(p.kind==='frame'&&peer.writableLength>0)return;peer.write(JSON.stringify(p)+'\n');
+ let peer:Socket|null=null,ready=false;
+ const output=(p:Packet)=>{if(!peer||peer.destroyed)return;const queued=peer.writableLength;
+   if(queued>MAX_BACKLOG){peer.destroy();return;}
+   if(queued>0&&p.kind==='frame')return;
+   if(queued>SHED_BACKLOG&&(p.kind==='ack'||p.kind==='notice'))return;
+   peer.write(JSON.stringify(p)+'\n');
  };
  const canFrame=()=>!!peer&&!peer.destroyed&&peer.writableLength===0;
  const owner=new WorkerOwner(()=>{const forPeer=peer;return launchSession({profileRoot:base,proxy,executablePath:process.env.JB_CHROMIUM_PATH},p=>{if(peer===forPeer)output(p);},()=>peer===forPeer&&canFrame());},output);
  const server=createServer(sock=>{
   if(!ready||peer){sock.destroy();return;}peer=sock;let pending=0;
   const opened=owner.open(sock);void opened.catch(()=>sock.destroy());sock.on('error',()=>{});
+  const reject=(m:Packet)=>{
+   if(peer===sock&&!sock.destroyed&&!motion(m))output({kind:'error',generation:Number.isSafeInteger(m.generation)?m.generation:0,...(Number.isSafeInteger(m.seq)?{seq:m.seq}:{}),message:'Action unavailable or no longer current.'});
+  };
   const parser=new LineReader(m=>{
-   if(++pending>128){sock.destroy();return;}
-   void opened.then(()=>owner.receive(sock,m)).catch(()=>{
-    if(peer===sock&&!sock.destroyed)output({kind:'error',generation:Number.isSafeInteger(m.generation)?m.generation:0,...(Number.isSafeInteger(m.seq)?{seq:m.seq}:{}),message:'Action unavailable or no longer current.'});
-   }).finally(()=>{pending--;});
-  });
+   if(pending>=MAX_PENDING&&!control(m)){reject(m);return;}
+   pending++;
+   void opened.then(()=>owner.receive(sock,m)).catch(()=>reject(m)).finally(()=>{pending--;});
+  },IMAGE_IPC_LIMIT);
   sock.on('data',(b:Buffer)=>{try{if(!sock.destroyed)parser.push(b);}catch{sock.destroy();}});
   sock.once('close',()=>{if(peer===sock)peer=null;void owner.lost(sock).catch(()=>{process.exitCode=1;void shutdown();});});
  });

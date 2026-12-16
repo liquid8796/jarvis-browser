@@ -20,3 +20,21 @@ test('session replacement destroys old profile; expiry works while client detach
  await owner.receive(s,{kind:'attach',sessionId:'B',generation:1});assert.equal(max,1);
  await owner.receive(s,{kind:'detach',sessionId:'B',generation:1});await new Promise(r=>setTimeout(r,100));assert.equal(live,0);await owner.lost(s);
 });
+test('queued motion behind a slow page coalesces; clicks keep their order',async()=>{
+ const {WorkerOwner}=await import('../apps/worker/src/owner.js');
+ const seen:any[]=[];let release!:()=>void;const slow=new Promise<void>(r=>{release=r;});
+ let entered!:()=>void;const busy=new Promise<void>(r=>{entered=r;});
+ const owner=new WorkerOwner(async()=>({dead:false,async attach(){},async detach(){},async close(){},
+  async command(m:any){seen.push(m);if(m.seq===1){entered();await slow;}}}),()=>{});
+ const s={};await owner.open(s);await owner.receive(s,{kind:'attach',sessionId:'S',generation:1});
+ const at={generation:1,tabId:'t',viewportSeq:0},move=(seq:number,x:number)=>({...at,kind:'pointer',action:'move',x,y:.5,button:'none',buttons:0,clickCount:0,seq});
+ const wheel=(seq:number,deltaY:number)=>({...at,kind:'wheel',x:.5,y:.5,deltaX:0,deltaY,seq});
+ const jobs=[owner.receive(s,move(1,.1))];await busy;
+ for(let i=2;i<=200;i++)jobs.push(owner.receive(s,move(i,i/1000)));
+ jobs.push(owner.receive(s,{...at,kind:'pointer',action:'down',x:.2,y:.5,button:'left',buttons:1,clickCount:1,seq:201}));
+ for(let i=202;i<=211;i++)jobs.push(owner.receive(s,wheel(i,100)));
+ release();await Promise.all(jobs);
+ assert.deepEqual(seen.map(m=>m.kind+':'+(m.action??'')+':'+m.seq),['pointer:move:1','pointer:move:200','pointer:down:201','wheel::211']);
+ assert.equal(seen[1].x,0.2);assert.equal(seen[3].deltaY,1000);
+ await owner.lost(s);
+});

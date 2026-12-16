@@ -6,7 +6,20 @@ import {createServer} from 'node:http';
 import {once} from 'node:events';
 import os from 'node:os';
 import path from 'node:path';
+import {deflateSync} from 'node:zlib';
 import {chromium} from 'playwright';
+
+const crcTable=Array.from({length:256},(_,n)=>{let c=n;for(let k=0;k<8;k++)c=c&1?0xedb88320^(c>>>1):c>>>1;return c>>>0;});
+const crc=(b:Buffer)=>{let c=~0;for(const x of b)c=crcTable[(c^x)&255]^(c>>>8);return ~c>>>0;};
+// Noisy RGBA does not compress, so the larger fixture exceeds the helper's 64 KiB direct transfer and uses INCR.
+function fixturePng(w:number,h:number){
+ const row=w*4+1,raw=Buffer.alloc(row*h);let seed=w*h;
+ for(let i=0;i<raw.length;i++){seed=(Math.imul(seed,1103515245)+12345)>>>0;raw[i]=i%row?seed>>>24:0;}
+ const chunk=(type:string,data:Buffer)=>{const b=Buffer.alloc(data.length+12);b.writeUInt32BE(data.length);b.write(type,4,'latin1');data.copy(b,8);
+  b.writeUInt32BE(crc(b.subarray(4,8+data.length)),8+data.length);return b;};
+ const head=Buffer.alloc(13);head.writeUInt32BE(w);head.writeUInt32BE(h,4);head[8]=8;head[9]=6;
+ return Buffer.concat([Buffer.from('89504e470d0a1a0a','hex'),chunk('IHDR',head),chunk('IDAT',deflateSync(raw)),chunk('IEND',Buffer.alloc(0))]);
+}
 
 test('isolated Chromium fixture: committed URL, popup, dialog, native inputs, screencast, cleanup', {timeout:45_000},async t=>{
  // Opt-in browser executable is for a local isolated fixture, never the production worker.
@@ -21,7 +34,8 @@ test('isolated Chromium fixture: committed URL, popup, dialog, native inputs, sc
   if(u.pathname==='/fail'){req.socket.destroy();return;}
   if(u.pathname==='/artifact'){res.writeHead(200,{'Content-Type':'application/octet-stream','Content-Disposition':'attachment; filename="fixture.txt"'});res.end('fixture only');return;}
   res.setHeader('Content-Type','text/html; charset=utf-8');
-  res.end('<title>Fixture '+(u.pathname==='/popup'?'popup':'page')+'</title><style>*{margin:0}input{width:400px;height:100px;display:block}#upload,#download{position:absolute;left:0}#upload{top:150px}#download{top:260px}</style><input aria-label="fixture" oninput="document.title=this.value"><a target="_blank" href="http://fixture.invalid/popup">Open tab</a> <button onclick="alert(123)">Dialog</button><input id="upload" type="file"><a id="download" download href="/artifact">Download fixture</a>');
+  res.end('<title>Fixture '+(u.pathname==='/popup'?'popup':'page')+'</title><style>*{margin:0}input{width:400px;height:100px;display:block}#upload,#download{position:absolute;left:0}#upload{top:150px}#download{top:260px}</style><input aria-label="fixture" oninput="document.title=this.value"><a target="_blank" href="http://fixture.invalid/popup">Open tab</a> <button onclick="alert(123)">Dialog</button><input id="upload" type="file"><a id="download" download href="/artifact">Download fixture</a>'+
+   '<script>addEventListener("paste",async e=>{const f=e.clipboardData&&e.clipboardData.files[0];if(f){const b=await createImageBitmap(f);document.title="image:"+f.type+":"+b.width+"x"+b.height;}})</script>');
  });
  // Register cleanup before startup; sandbox launch failures must not leave the test runner alive.
  t.after(async()=>{
@@ -56,6 +70,12 @@ test('isolated Chromium fixture: committed URL, popup, dialog, native inputs, sc
    assert.equal(copied.get('selected'),'Việt','native X11 copy returned the selected fixture text');
    await clipboard('paste text once',{kind:'clipboard.paste',reqId:'replace',text:'Xin chào'});
    await wait(()=>state.tabs[0].title==='Xin chào','real X11 paste once');
+   const large=fixturePng(200,160);
+   assert.ok(large.length>64*1024,'the large fixture must exceed one direct X11 property write and use INCR');
+   for(const [png,w,h] of [[fixturePng(3,2),3,2],[large,200,160]] as const){
+    await clipboard('paste image '+png.length+' bytes',{kind:'clipboard.image',reqId:'image-'+w,png});
+    await wait(()=>state.tabs[0].title==='image:image/png:'+w+'x'+h,'real X11 image paste reaches the page as a PNG file ('+png.length+' bytes)');
+   }
    await click(110,40);await clipboard('copy without selection',{kind:'clipboard.copy',reqId:'empty'});
    assert.equal(copied.get('empty'),null,'no stale selection');
   }
