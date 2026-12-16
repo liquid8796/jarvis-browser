@@ -1,0 +1,7 @@
+# TEMPLATE ONLY. Deliberately non-installable attachment placeholder.
+# The sole viewer must be this release's jb-worker; follow deploy/worker/README.md.
+abi <abi/4.0>,
+include <tunables/global>
+profile jarvis-browser-chromium-__RELEASE_ID__ "__ABSOLUTE_AUDITED_ATTACHMENT_PATH__" flags=(unconfined) {
+  userns,
+}

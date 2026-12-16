@@ -1,0 +1,7 @@
+<!doctype html>
+<html lang="vi"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Owned composer fixture</title>
+<style>body{font:17px system-ui;color:#16372b;background:#eff5f0;margin:20px}textarea{display:block;box-sizing:border-box;width:100%;height:74px;font:inherit}li{padding:20px;border-bottom:1px solid #9ab3a3}main{min-height:165vh}</style>
+<main><h1>Trang thử nghiệm</h1><label>Nội dung<textarea id="composer"></textarea></label><p id="result" aria-live="polite"></p><ol id="stream"></ol><a href="?page=two" target="_blank" rel="noopener">Trang thứ hai</a></main>
+<script>
+const field=document.getElementById('composer');field.addEventListener('keydown',e=>{if(e.key!=='Enter'||e.shiftKey||e.isComposing)return;e.preventDefault();document.getElementById('result').textContent=field.value;field.value='';const list=document.getElementById('stream');list.replaceChildren();let n=0;const timer=setInterval(()=>{const li=document.createElement('li');li.textContent='Dòng '+(++n);list.append(li);if(n===8)clearInterval(timer)},80)});
+</script></html>

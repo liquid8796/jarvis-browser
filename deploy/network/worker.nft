@@ -1,0 +1,14 @@
+# Loaded only inside the dedicated jb-browser namespace.
+table inet jb_worker {
+  chain input {
+    type filter hook input priority 0; policy drop;
+    iifname "jb-w0" ip saddr 198.18.235.1 ip daddr 198.18.235.2 tcp sport 18080 ct state established accept
+  }
+  chain output {
+    type filter hook output priority 0; policy drop;
+    oifname "jb-w0" ip saddr 198.18.235.2 ip daddr 198.18.235.1 tcp dport 18080 ct state { new, established } accept
+  }
+  chain forward {
+    type filter hook forward priority 0; policy drop;
+  }
+}

@@ -1,0 +1,22 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {mkdir,mkdtemp,rm,writeFile} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {makeGateway} from '../apps/gateway/src/app.js';
+import {hashPassword} from '../apps/gateway/src/auth.js';
+test('only allowlisted public build assets are available',async t=>{
+ const root=await mkdtemp(join(tmpdir(),'jb-static-test-'));
+ t.after(()=>rm(root,{recursive:true,force:true}));
+ await mkdir(join(root,'assets'));
+ await writeFile(join(root,'index.html'),'<title>Browser</title>');
+ await writeFile(join(root,'assets','app-4vk18s9m.js'),'void 0');
+ await writeFile(join(root,'assets','app-4vk18s9m.js.map'),'fixture source map');
+ await writeFile(join(root,'extra.txt'),'not in public allowlist');
+ const gw=await makeGateway({assets:root,origin:'https://jarvis.example.test',ownerHash:await hashPassword('fixed-test-long-password'),worker:{send:()=>true,onMessage:()=>{},close:()=>{}}});
+ t.after(()=>gw.close());
+ assert.equal((await gw.inject({url:'/'})).statusCode,200);
+ assert.equal((await gw.inject({url:'/assets/app-4vk18s9m.js'})).payload,'void 0');
+ assert.equal((await gw.inject({url:'/assets/app-4vk18s9m.js.map'})).statusCode,404);
+ assert.equal((await gw.inject({url:'/extra.txt'})).statusCode,404);
+});

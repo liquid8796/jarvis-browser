@@ -1,0 +1,12 @@
+# Not active. Import ONLY into an existing, operator-approved, independent site-snippet directory.
+https://jarvis-browser.158.180.59.36.sslip.io {
+    # Allowlist the release's public paths. Unexpected spellings and encodings do not reach /healthz.
+    @public path / /index.html /jarvis.svg /assets/* /api/session /api/login /api/logout /ws/control /ws/frames
+    handle @public {
+        reverse_proxy 127.0.0.1:18479
+    }
+    handle {
+        respond 404
+    }
+    header Strict-Transport-Security "max-age=31536000"
+}

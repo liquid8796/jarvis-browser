@@ -1,0 +1,14 @@
+{
+  "AllowFileSelectionDialogs": false,
+  "DownloadRestrictions": 3,
+  "AutofillAddressEnabled": false,
+  "AutofillCreditCardEnabled": false,
+  "PasswordManagerEnabled": false,
+  "DefaultFileSystemReadGuardSetting": 2,
+  "DefaultFileSystemWriteGuardSetting": 2,
+  "DefaultClipboardSetting": 2,
+  "AudioCaptureAllowed": false,
+  "VideoCaptureAllowed": false,
+  "URLBlocklist": ["*", "chrome://*", "chrome-untrusted://*", "chrome-extension://*", "devtools://*", "file://*"],
+  "URLAllowlist": ["http://*", "https://*", "about:blank"]
+}

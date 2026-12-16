@@ -1,0 +1,53 @@
+[Unit]
+Description=Jarvis Browser restricted HTTP(S) egress
+BindsTo=jarvis-browser-network.service
+BindsTo=jarvis-browser-policy-watch.service
+After=jarvis-browser-policy-watch.service
+After=jarvis-browser-network.service
+[Service]
+Type=exec
+User=jb-egress
+Group=jb-egress
+WorkingDirectory=/opt/jarvis-browser/current
+Environment=JB_EGRESS_BIND=198.18.235.1 JB_EGRESS_PORT=18080 JB_EGRESS_WORKER_IP=198.18.235.2
+EnvironmentFile=/run/jarvis-browser-network/egress.env
+ExecStartPre=/usr/bin/test -f /run/jarvis-browser-network/ready
+ExecStartPre=+/usr/bin/python3 -IB /opt/jarvis-browser/current/deploy/network/check-fence.py
+ExecStart=/opt/jarvis-browser/current/runtime/bin/node --import tsx apps/egress/src/proxy.ts
+RestrictAddressFamilies=AF_INET AF_INET6 AF_NETLINK
+# Independent cgroup BPF address fence; allow has higher priority than deny.
+# The one worker peer exception is required for replies. nft still enforces direction/ports.
+IPAddressAllow=198.18.235.2/32
+IPAddressDeny=0.0.0.0/8 10.0.0.0/8 100.64.0.0/10 127.0.0.0/8 169.254.0.0/16 172.16.0.0/12 192.0.0.0/24 192.0.2.0/24 192.31.196.0/24 192.52.193.0/24 192.88.99.0/24 192.168.0.0/16 192.175.48.0/24 198.18.0.0/15 198.51.100.0/24 203.0.113.0/24 224.0.0.0/4 240.0.0.0/4 158.180.59.36/32
+IPAddressDeny=::/3 4000::/2 8000::/1 2001::/23 2001:db8::/32 2002::/16 2620:4f:8000::/48 3fff::/20
+RestrictNamespaces=yes
+InaccessiblePaths=-/etc/jarvis-browser -/var/lib/jarvis-browser-worker -/run/jarvis-browser-worker
+BindReadOnlyPaths=/run/jarvis-browser-network/resolv.conf:/etc/resolv.conf
+MemoryMax=256M
+CPUQuota=50%
+TasksMax=64
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+UMask=0077
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectProc=invisible
+LockPersonality=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+SystemCallArchitectures=native
+LimitCORE=0
+StandardOutput=null
+StandardError=null
+KillMode=control-group
+TimeoutStopSec=15
+Restart=on-failure
+RestartSec=3

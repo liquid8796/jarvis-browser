@@ -1,0 +1,11 @@
+node_modules/
+.artifacts/
+dist/
+test-results/
+playwright-report/
+playwright/.cache/
+.env*
+*.log
+*.sock
+*.pem
+*.key

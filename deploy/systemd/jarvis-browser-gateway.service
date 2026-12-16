@@ -1,0 +1,52 @@
+[Unit]
+Description=Jarvis Browser private loopback gateway
+BindsTo=jarvis-browser-worker.service jarvis-browser-network.service
+BindsTo=jarvis-browser-policy-watch.service
+After=jarvis-browser-policy-watch.service
+After=jarvis-browser-worker.service jarvis-browser-network.service
+[Service]
+Type=exec
+User=jb-gateway
+Group=jb-gateway
+SupplementaryGroups=jb-ipc
+WorkingDirectory=/opt/jarvis-browser/current
+Environment=JB_ORIGIN=https://jarvis-browser.158.180.59.36.sslip.io JB_LISTEN_HOST=127.0.0.1 JB_PORT=18479
+Environment=JB_WORKER_SOCKET=/run/jarvis-browser-worker/worker.sock JB_ASSETS=dist/web
+LoadCredential=owner.hash:/etc/jarvis-browser/owner.hash
+ExecStart=/opt/jarvis-browser/current/runtime/bin/node --import tsx apps/gateway/src/app.ts
+RestrictAddressFamilies=AF_INET AF_UNIX
+RestrictNamespaces=yes
+IPAddressDeny=any
+IPAddressAllow=127.0.0.1/32
+ReadOnlyPaths=/run/jarvis-browser-worker
+InaccessiblePaths=-/etc/jarvis-browser -/var/lib/jarvis-browser-worker
+MemoryMax=384M
+CPUQuota=70%
+TasksMax=96
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+UMask=0077
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectProc=invisible
+LockPersonality=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+SystemCallArchitectures=native
+LimitCORE=0
+StandardOutput=null
+StandardError=null
+KillMode=control-group
+TimeoutStopSec=15
+Restart=on-failure
+RestartSec=3
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,14 @@
+[Unit]
+Description=Jarvis Browser private network guard
+Before=jarvis-browser-egress.service jarvis-browser-worker.service jarvis-browser-gateway.service
+After=network.target nftables.service
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+RuntimeDirectory=jarvis-browser-network
+RuntimeDirectoryMode=0755
+RuntimeDirectoryPreserve=yes
+ExecStart=/bin/bash /opt/jarvis-browser/current/deploy/network/network.sh up
+ExecStop=/bin/bash /opt/jarvis-browser/current/deploy/network/network.sh down
+[Install]
+WantedBy=multi-user.target

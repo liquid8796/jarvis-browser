@@ -1,0 +1,25 @@
+[Unit]
+Description=Jarvis Browser live isolation integrity guard
+BindsTo=jarvis-browser-network.service
+After=jarvis-browser-network.service
+Before=jarvis-browser-egress.service jarvis-browser-worker.service jarvis-browser-gateway.service
+[Service]
+Type=notify
+NotifyAccess=main
+User=root
+WorkingDirectory=/opt/jarvis-browser/current
+ExecStart=/usr/bin/python3 -IB /opt/jarvis-browser/current/deploy/network/watch.py
+ExecStopPost=/usr/bin/rm -f /run/jarvis-browser-network/ready
+WatchdogSec=3
+TimeoutStartSec=6
+Restart=no
+NoNewPrivileges=yes
+ProtectHome=yes
+ProtectSystem=strict
+ReadWritePaths=/run/jarvis-browser-network
+CapabilityBoundingSet=CAP_SYS_ADMIN CAP_NET_ADMIN CAP_DAC_OVERRIDE
+RestrictAddressFamilies=AF_NETLINK AF_UNIX AF_INET AF_INET6
+PrivateTmp=yes
+UMask=0077
+KillMode=control-group
+LimitCORE=0
